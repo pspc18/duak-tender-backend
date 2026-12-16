@@ -1,0 +1,133 @@
+1,BHARATPUR,SWM,KDR,CKB,SARSOP,210832018946');\
+      const endMarker = '524,BHARATPUR,SWM,KDR,CKB,SHIWAR CITY,210832024584,bansi lal,bhur ji yadav,,9928454836,,,SHIWAR,,,YES,,';\
+      const end = text.indexOf(endMarker);\
+      const csvData = text.slice(start, end + endMarker.length);\
+      fs.writeFileSync('C:/Duak/backend/scripts/source_leads_data.csv', csvData, 'utf8');\
+      console.log('Saved perfect CSV! Bytes:', csvData.length);\
+      const rows = csvData.split('\\\
+').map(r => r.trim()).filter(Boolean);\
+      console.log('Total rows count:', rows.length);\
+      console.log('Row 1:', rows[0]);\
+      console.log('Row 524:', rows[523]);\
+    }\
+  } catch (e) {}\
+});\
+\\\"\",\"WaitMsBeforeAsync\":5000,\"toolSummary\":\"Parse user message object and extract 524 rows\"}}]}
+Match at 62349: 524,BHARATPUR,SWM,KDR,CKB,SHIWAR CITY,210832024584,bansi lal,bhur ji yadav,,9928454836,,,SHIWAR,,,YES,,';\
+\
+    const start = text.indexOf(startMarker);\
+    if (start !== -1) {\
+      const end = text.indexOf(endMarker, start);\
+      if (end !== -1) {\
+        const csvData = text.slice(start, end + endMarker.length);\
+        const rows = csvData.split('\\\
+').map(r => r.trim()).filter(Boolean);\
+        if (rows.length > 500) {\
+          fs.writeFileSync('C:/Duak/backend/scripts/source_leads_data.csv', csvData, 'utf8');\
+          console.log('Saved CSV! Rows count:', rows.length);\
+          console.log('Row 1:', rows[0]);\
+          console.log('Row 524:', rows[523]);\
+        }\
+      }\
+    }\
+  } catch (e) {}\
+});\
+\\\"\",\"WaitMsBeforeAsync\":5000,\"toolSummary\":\"Extract with start position\"}}]}
+Match at 64008: 524,BHARATPUR[^\\\
+\\\\r]+/g;\
+let m;\
+while ((m = regex.exec(c)) !== null) {\
+  console.log('Match at ' + m.index + ': ' + m[0]);\
+}\
+\\\"\",\"WaitMsBeforeAsync\":5000,\"toolSummary\":\"Find regex matches of 524,BHARATPUR\"}}]}
+"}
+{"step_index":36549,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-29T10:41:10Z","model":"gemini-3.8-flash-medium","input_tokens":2163,"cache_read_tokens":143588,"output_tokens":679,"tool_calls":[{"name":"run_command","args":{"CommandLine":"node -e \"
+const fs = require('fs');
+const c = fs.readFileSync('C:/Users/pspc1/.gemini/antigravity/brain/e82cf930-e1d0-49e8-963f-816c5ec4e8ed/.system_generated/logs/chunks/transcript_full/00000773.jsonl', 'utf8');
+
+// The match at 58337 ends with \
+\"}
+const endPos = c.indexOf('\
+\\\"}', 58337);
+console.log('endPos:', endPos);
+
+// Now let's search backwards from 58337 for '1,BHARATPUR,SWM,KDR,CKB,SARSOP'
+const startPos = c.lastIndexOf('1,BHARATPUR,SWM,KDR,CKB,SARSOP', 58337);
+console.log('startPos:', startPos);
+
+if (startPos !== -1 && endPos !== -1) {
+  const data = c.slice(startPos, 58337 + '524,BHARATPUR,SWM,KDR,CKB,SHIWAR CITY,210832024584,bansi lal,bhur ji yadav,,9928454836,,,SHIWAR,,,YES,,'.length);
+  // Unescape if needed
+  const unescaped = data.replace(/\\\\r\\\
+/g, '\
+').replace(/\\\
+/g, '\
+');
+  fs.writeFileSync('C:/Duak/backend/scripts/source_leads_data.csv', unescaped, 'utf8');
+  console.log('Saved source_leads_data.csv! Length:', unescaped.length);
+  const rows = unescaped.split('\
+').map(r => r.trim()).filter(Boolean);
+  console.log('Total extracted rows count:', rows.length);
+  console.log('First row:', rows[0]);
+  console.log('Second row:', rows[1]);
+  console.log('523rd row:', rows[522]);
+  console.log('524th row:', rows[rows.length - 1]);
+}
+\"","WaitMsBeforeAsync":5000,"toolSummary":"Extract the complete 524 rows"}}]}
+{"step_index":36550,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-11-29T10:41:17Z","content":"Created At: 2026-11-29T16:11:17+05:30
+Completed At: 2026-11-29T16:11:19+05:30
+Created At: 2026-11-29T16:11:17+05:30
+Completed At: 2026-11-29T16:11:19+05:30
+Command exited with code 1.
+
+Command output:
+At line:5 char:36
++ // The match at 58337 ends with \
+\"}
++                                    ~
+Unexpected token '}' in expression or statement.
+At line:7 char:23
++ console.log('endPos:', endPos);
++                       ~
+Missing expression after ','.
+At line:7 char:24
++ console.log('endPos:', endPos);
++                        ~~~~~~
+Unexpected token 'endPos' in expression or statement.
+At line:7 char:23
++ console.log('endPos:', endPos);
++                       ~
+Missing closing ')' in expression.
+At line:7 char:30
++ console.log('endPos:', endPos);
++                              ~
+Unexpected token ')' in expression or statement.
+At line:14 char:118
++ ... SWM,KDR,CKB,SHIWAR CITY,210832024584,bansi lal,bhur ji yadav,,9928454 ...
++                                                                  ~
+Missing expression after ',' in pipeline element.
+At line:14 char:118
++ ... WM,KDR,CKB,SHIWAR CITY,210832024584,bansi lal,bhur ji yadav,,99284548 ...
++                                                                 ~
+Missing argument in parameter list.
+At line:14 char:130
++ ... SHIWAR CITY,210832024584,bansi lal,bhur ji yadav,,9928454836,,,SHIWAR ...
++                                                                  ~
+Missing expression after ',' in pipeline element.
+At line:14 char:130
++ ... HIWAR CITY,210832024584,bansi lal,bhur ji yadav,,9928454836,,,SHIWAR, ...
++                                                                 ~
+Missing argument in parameter list.
+At line:14 char:131
++ ... IWAR CITY,210832024584,bansi lal,bhur ji yadav,,9928454836,,,SHIWAR,, ...
++                                                                 ~
+Missing argument in parameter list.
+Not all parse errors were reported.  Correct the reported errors and try again.
+    + CategoryInfo          : ParserError: (:) [], ParentContainsErrorRecordException
+    + FullyQualifiedErrorId : UnexpectedToken
+ 
+"}
+{"step_index":36551,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-11-29T10:41:20Z","model":"gemini-3.8-flash-medium","input_tokens":2754,"cache_read_tokens":144344,"output_tokens":558,"tool_calls":[{"name":"write_file","args":{"Content":"const fs = require('fs');
+const c = fs.readFileSync('C:/Users/pspc1/.gemini/antigravity/brain/e82cf930-e1d0-49e8-963f-816c5ec4e8ed/.system_generated/logs/chunks/transcript_full/00000773.jsonl', 'utf8');
+
+const lastRowMarker = '524,BHARATPUR,SWM,KDR,CKB,SHIWAR CITY,210832024584,bansi lal,bhur ji yadav,,9928454836,,,SHIWAR,,,YES,,
