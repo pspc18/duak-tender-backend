@@ -22,6 +22,7 @@ jobs:
             [ -s "$HOME/.nvm/nvm.sh" ] && . "$HOME/.nvm/nvm.sh"
 
             cd /var/www/tender-backend
-            git pull origin master
+            git fetch origin master
+            git reset --hard origin/master
             npm install
             pm2 restart all
