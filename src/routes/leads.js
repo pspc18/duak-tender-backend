@@ -25,10 +25,10 @@ const router = express.Router();
 // Feeder (SUPERVISOR) used to be blocked here by role. Access now follows /permissions only:
 // every route below still checks authorize('workflow.stage.<key>') / the stage permission itself.
 const forbidSupervisorMutation = (_req, _res, next) => next();
-// Document stage: Selfie mandatory; Aadhaar & Electricity Bill optional; Consent Form added (photo or PDF).
+// Document stage: Selfie Photo, PAN, Aadhaar, Electricity Bill & Consent Form are optional; Consent Form supports photo or PDF.
 // bank_passbook stays accepted (optional) only so documents already uploaded from the web keep working.
 const documentCategories = [
-  {key:'selfie_photo',label:'Selfie Photo',required:true},
+  {key:'selfie_photo',label:'Selfie Photo',required:false},
   {key:'pan',label:'PAN Card',required:false},
   {key:'aadhaar_front',label:'Aadhaar Front',required:false},
   {key:'aadhaar_back',label:'Aadhaar Back',required:false},

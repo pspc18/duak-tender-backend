@@ -638,8 +638,8 @@ async function documentUpload(req, res) {
       }
     }
   }
-  // Document stage rule (same as the app & web): Selfie Photo is mandatory; Aadhaar, Electricity Bill,
-  // PAN and Consent Form are optional; Consent Form may be a PDF.
+  // Document stage rule: Selfie Photo, Aadhaar, Electricity Bill, PAN and Consent Form are optional;
+  // non-consent document files must be images (Consent Form may be a PDF).
   if (hasFiles) {
     const submittedCategories = arrayField(req.body, 'categories'), submittedKeys = arrayField(req.body, 'keys');
     const idx = f => Number(f.fieldname.match(/\[(\d+)\]/)?.[1] ?? req.files.indexOf(f));
@@ -648,15 +648,6 @@ async function documentUpload(req, res) {
       const stg = nodeKey(submittedKeys[idx(f)] || 'document');
       const isPdf = /pdf/i.test(f.mimetype || '') || /\.pdf$/i.test(f.originalname || '');
       if (stg === 'document' && isPdf && cat !== 'consent_form') fail(`${categoryLabel(cat)} must be an image. Only the Consent Form can be a PDF.`);
-    }
-  }
-  // checked when document-stage files are uploaded (other screens also post plain details here)
-  const documentStageTouched = hasFiles && (arrayField(req.body, 'keys').some(k => nodeKey(k || 'document') === 'document') || !arrayField(req.body, 'keys').length);
-  if (documentStageTouched) {
-    const newSelfie = hasFiles && arrayField(req.body, 'categories').some(k => categoryKey(k) === 'selfie_photo');
-    if (!newSelfie) {
-      const [[selfie]] = await pool.query("SELECT id FROM lead_documents WHERE lead_id=? AND stage_key='document' AND category_key='selfie_photo' LIMIT 1", [lead.id]);
-      if (!selfie) fail('Selfie Photo is required. Please upload the selfie photo.', 422);
     }
   }
   await transaction(async c => {
