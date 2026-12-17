@@ -1225,16 +1225,16 @@ router.get('/dashboard-analytics', authorize('leads.view'), asyncHandler(async (
   let baseScopeParams = [];
   if (!hasFullScope) {
     const placeholders = visibleUsers.map(() => '?').join(',');
-    baseScopeWhere += ` AND (l.lead_owner_id IN (${placeholders}) OR l.added_by IN (${placeholders}) OR l.assigned_to_id IN (${placeholders}) OR l.supervisor_id IN (${placeholders}) OR l.installer_id IN (${placeholders}) OR l.banker_id IN (${placeholders}) OR EXISTS (SELECT 1 FROM lead_assignments la WHERE la.lead_id = l.id AND la.user_id IN (${placeholders})))`;
-    baseScopeParams = [...visibleUsers, ...visibleUsers, ...visibleUsers, ...visibleUsers, ...visibleUsers, ...visibleUsers, ...visibleUsers];
+    baseScopeWhere += ` AND (l.lead_owner_id IN (${placeholders}) OR l.added_by IN (${placeholders}) OR l.assigned_to_id IN (${placeholders}) OR l.supervisor_id IN (${placeholders}) OR l.installer_id IN (${placeholders}) OR l.banker_id IN (${placeholders}) OR EXISTS (SELECT 1 FROM lead_assignments la WHERE la.lead_id = l.id AND la.user_id IN (${placeholders})) OR EXISTS (SELECT 1 FROM lead_installation_details lid_scope WHERE lid_scope.lead_id = l.id AND lid_scope.installer_id IN (${placeholders})))`;
+    baseScopeParams = [...visibleUsers, ...visibleUsers, ...visibleUsers, ...visibleUsers, ...visibleUsers, ...visibleUsers, ...visibleUsers, ...visibleUsers];
   }
 
   let funnelScopeWhere = 'l.deleted_at IS NULL';
   let funnelScopeParams = [];
   if (isFilteredByOwner || !hasFullScope) {
     const placeholders = effectiveUserIds.map(() => '?').join(',');
-    funnelScopeWhere += ` AND (l.lead_owner_id IN (${placeholders}) OR l.added_by IN (${placeholders}) OR l.assigned_to_id IN (${placeholders}) OR l.supervisor_id IN (${placeholders}) OR l.installer_id IN (${placeholders}) OR l.banker_id IN (${placeholders}) OR EXISTS (SELECT 1 FROM lead_assignments la WHERE la.lead_id = l.id AND la.user_id IN (${placeholders})))`;
-    funnelScopeParams = [...effectiveUserIds, ...effectiveUserIds, ...effectiveUserIds, ...effectiveUserIds, ...effectiveUserIds, ...effectiveUserIds, ...effectiveUserIds];
+    funnelScopeWhere += ` AND (l.lead_owner_id IN (${placeholders}) OR l.added_by IN (${placeholders}) OR l.assigned_to_id IN (${placeholders}) OR l.supervisor_id IN (${placeholders}) OR l.installer_id IN (${placeholders}) OR l.banker_id IN (${placeholders}) OR EXISTS (SELECT 1 FROM lead_assignments la WHERE la.lead_id = l.id AND la.user_id IN (${placeholders})) OR EXISTS (SELECT 1 FROM lead_installation_details lid_scope WHERE lid_scope.lead_id = l.id AND lid_scope.installer_id IN (${placeholders})))`;
+    funnelScopeParams = [...effectiveUserIds, ...effectiveUserIds, ...effectiveUserIds, ...effectiveUserIds, ...effectiveUserIds, ...effectiveUserIds, ...effectiveUserIds, ...effectiveUserIds];
   }
 
   // Fetch available owners in user's downline hierarchy for selector

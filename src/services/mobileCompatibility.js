@@ -731,8 +731,21 @@ async function leadList(req,res) {
   const rawHierarchyRole = String(req.body?.hierarchy_role || req.body?.hierarchyRole || req.query?.hierarchy_role || req.query?.hierarchyRole || '').trim().toUpperCase();
   const hierarchyRoleFilter = rawHierarchyRole && rawHierarchyRole !== 'ALL' ? rawHierarchyRole : '';
   const rawStatusFilter = String(req.body?.status_filter || req.body?.statusFilter || req.query?.status_filter || req.query?.statusFilter || '').trim().toLowerCase();
-  const statusAliasMap = { 'pending approval': 'pending', active: 'in progress', progress: 'in progress', converted: 'completed', closure: 'completed', clients: 'completed', 'direct clients': 'completed', lost: 'rejected' };
+  const statusAliasMap = { 'pending approval': 'pending', active: 'in progress', progress: 'in progress', converted: 'completed', closure: 'completed', clients: 'completed', 'direct clients': 'completed', lost: 'rejected', closed: 'rejected' };
   const statusFilter = statusAliasMap[rawStatusFilter] || rawStatusFilter;
+  const leadStep = String(req.body?.lead_step || req.body?.leadStep || req.query?.lead_step || req.query?.leadStep || '').trim();
+  const stepStatus = String(req.body?.step_status || req.body?.stepStatus || req.query?.step_status || req.query?.stepStatus || '').trim().toLowerCase();
+  const installationStatus = String(req.body?.installation_status || req.body?.installationStatus || req.query?.installation_status || req.query?.installationStatus || '').trim().toLowerCase();
+  const paymentStatus = String(req.body?.payment_status || req.body?.paymentStatus || req.query?.payment_status || req.query?.paymentStatus || '').trim().toLowerCase();
+  const subsidyType = String(req.body?.subsidy_type || req.body?.subsidyType || req.query?.subsidy_type || req.query?.subsidyType || '').trim().toLowerCase();
+  const parseHierId = (val) => {
+    const n = Number(val);
+    return Number.isInteger(n) && n > 0 ? n : 0;
+  };
+  const circleFilterId = parseHierId(req.body?.circle_id || req.query?.circle_id || req.query?.circleId);
+  const divisionFilterId = parseHierId(req.body?.division_id || req.query?.division_id || req.query?.divisionId);
+  const subDivisionFilterId = parseHierId(req.body?.sub_division_id || req.query?.sub_division_id || req.query?.subDivisionId);
+  const feederFilterId = parseHierId(req.body?.feeder_id || req.query?.feeder_id || req.query?.supervisorId);
 
   const rawPage = Number(req.body?.page || req.query?.page || 0);
   const isPaginated = Number.isInteger(rawPage) && rawPage > 0;
@@ -750,7 +763,7 @@ async function leadList(req,res) {
   if (!skipHierarchy && !['CLIENT', 'INSTALLER', 'BANKER'].includes(actorRoleCode)) {
     if (isGlobalScope) {
       const [hRows] = await pool.query(
-        `SELECT u.id, u.name, u.phone, r.code AS role_code, r.name AS role_name, r.rank AS role_rank
+        `SELECT u.id, u.parent_id, u.name, u.phone, r.code AS role_code, r.name AS role_name, r.rank AS role_rank
          FROM users u
          JOIN roles r ON r.id = u.role_id
          WHERE u.deleted_at IS NULL AND u.status = 'active' AND r.code NOT IN ('CLIENT', 'ADMIN') AND u.id <> ?
@@ -763,7 +776,7 @@ async function leadList(req,res) {
       const childIds = downlineIds.filter((id) => Number(id) !== Number(req.user.id));
       if (childIds.length) {
         const [hRows] = await pool.query(
-          `SELECT u.id, u.name, u.phone, r.code AS role_code, r.name AS role_name, r.rank AS role_rank
+          `SELECT u.id, u.parent_id, u.name, u.phone, r.code AS role_code, r.name AS role_name, r.rank AS role_rank
            FROM users u
            JOIN roles r ON r.id = u.role_id
            WHERE u.deleted_at IS NULL AND u.status = 'active' AND r.code NOT IN ('CLIENT', 'ADMIN') AND u.id IN (?)
@@ -777,16 +790,17 @@ async function leadList(req,res) {
 
   let extraSql = '';
   const extraParams = [];
-  if (Number.isInteger(hierarchyUserId) && hierarchyUserId > 0) {
+  const effectiveFilterUserId = feederFilterId || subDivisionFilterId || divisionFilterId || circleFilterId || hierarchyUserId;
+  if (Number.isInteger(effectiveFilterUserId) && effectiveFilterUserId > 0) {
     const allowedSet = new Set(hierarchyUsers.map((u) => Number(u.id)));
-    let canAccessTarget = isGlobalScope || allowedSet.has(hierarchyUserId) || hierarchyUserId === Number(req.user.id);
-    if (!canAccessTarget && skipHierarchy) {
+    let canAccessTarget = isGlobalScope || allowedSet.has(effectiveFilterUserId) || effectiveFilterUserId === Number(req.user.id);
+    if (!canAccessTarget && (skipHierarchy || !hierarchyUsers.length)) {
       const downlineIds = await descendantIds(req.user.id, pool);
-      canAccessTarget = downlineIds.includes(hierarchyUserId);
+      canAccessTarget = downlineIds.includes(effectiveFilterUserId);
     }
     if (canAccessTarget) {
-      const subIds = await descendantIds(hierarchyUserId, pool);
-      const targetIds = subIds.length ? subIds : [hierarchyUserId];
+      const subIds = await descendantIds(effectiveFilterUserId, pool);
+      const targetIds = subIds.length ? subIds : [effectiveFilterUserId];
       extraSql += ' AND (l.lead_owner_id IN (?) OR l.assigned_to_id IN (?) OR l.supervisor_id IN (?) OR EXISTS (SELECT 1 FROM lead_assignments la_hf WHERE la_hf.lead_id = l.id AND la_hf.user_id IN (?)))';
       extraParams.push(targetIds, targetIds, targetIds, targetIds);
     } else {
@@ -832,16 +846,84 @@ async function leadList(req,res) {
     } else {
       if (statusFilter === 'completed') statusSql = " AND l.conversion_status = 'client'";
       else if (statusFilter === 'rejected') statusSql = " AND (l.lifecycle_status = 'closed' OR (l.loss_reason IS NOT NULL AND TRIM(l.loss_reason) <> '')) AND l.conversion_status <> 'client'";
-      else if (statusFilter === 'pending') statusSql = " AND l.approval_status = 'pending' AND l.lifecycle_status = 'open' AND (l.loss_reason IS NULL OR TRIM(l.loss_reason) = '') AND l.conversion_status <> 'client' AND NOT EXISTS (SELECT 1 FROM lead_workflow_progress wp_ip WHERE wp_ip.lead_id = l.id AND wp_ip.status = 'in_progress')";
-      else if (statusFilter === 'in progress') statusSql = " AND l.lifecycle_status = 'open' AND (l.loss_reason IS NULL OR TRIM(l.loss_reason) = '') AND l.conversion_status <> 'client' AND (l.approval_status = 'approved' OR (l.approval_status = 'pending' AND EXISTS (SELECT 1 FROM lead_workflow_progress wp_ip WHERE wp_ip.lead_id = l.id AND wp_ip.status = 'in_progress')))";
+      else if (statusFilter === 'pending') statusSql = " AND l.approval_status = 'pending'";
+      else if (statusFilter === 'in progress') statusSql = " AND l.approval_status = 'approved' AND l.lifecycle_status = 'open' AND l.conversion_status IN ('lead','conversion_pending','reverted')";
+    }
+  }
+
+  let analyticsFilterSql = '';
+  const analyticsFilterParams = [];
+
+  // Stage-level funnel filter (matches Web Panel GET /leads)
+  if (leadStep) {
+    const normStep = nodeKey(leadStep);
+    const stageIdx = WORKFLOW_STAGES.findIndex((s) => s.key === normStep);
+    if (stageIdx >= 0) {
+      analyticsFilterSql += " AND l.approval_status = 'approved' AND l.lifecycle_status = 'open' AND l.conversion_status IN ('lead','conversion_pending','reverted')";
+      const prevStages = WORKFLOW_STAGES.slice(0, stageIdx);
+      for (const ps of prevStages) {
+        if (ps.key === 'payment') {
+          analyticsFilterSql += " AND EXISTS(SELECT 1 FROM lead_workflow_progress wp_prev WHERE wp_prev.lead_id=l.id AND wp_prev.stage_key=? AND wp_prev.status IN ('completed','in_progress'))";
+        } else {
+          analyticsFilterSql += " AND EXISTS(SELECT 1 FROM lead_workflow_progress wp_prev WHERE wp_prev.lead_id=l.id AND wp_prev.stage_key=? AND wp_prev.status='completed')";
+        }
+        analyticsFilterParams.push(ps.key);
+      }
+      if (stepStatus && ['completed', 'in_progress', 'pending', 'rejected', 'new'].includes(stepStatus)) {
+        if (stepStatus === 'pending') {
+          analyticsFilterSql += " AND (EXISTS(SELECT 1 FROM lead_workflow_progress wp_s WHERE wp_s.lead_id=l.id AND wp_s.stage_key=? AND wp_s.status='pending') OR NOT EXISTS(SELECT 1 FROM lead_workflow_progress wp_s WHERE wp_s.lead_id=l.id AND wp_s.stage_key=?))";
+          analyticsFilterParams.push(normStep, normStep);
+        } else {
+          analyticsFilterSql += ' AND EXISTS(SELECT 1 FROM lead_workflow_progress wp_s WHERE wp_s.lead_id=l.id AND wp_s.stage_key=? AND wp_s.status=?)';
+          analyticsFilterParams.push(normStep, stepStatus);
+        }
+      }
+    }
+  } else if (stepStatus && ['completed', 'in_progress', 'pending', 'rejected', 'new'].includes(stepStatus)) {
+    analyticsFilterSql += ' AND EXISTS(SELECT 1 FROM lead_workflow_progress wp_s WHERE wp_s.lead_id=l.id AND wp_s.status=?)';
+    analyticsFilterParams.push(stepStatus);
+  }
+
+  if (installationStatus) {
+    analyticsFilterSql += " AND l.approval_status = 'approved' AND l.lifecycle_status = 'open' AND l.conversion_status IN ('lead','conversion_pending','reverted')";
+    if (installationStatus === 'completed') {
+      analyticsFilterSql += " AND EXISTS(SELECT 1 FROM lead_workflow_progress wp_i WHERE wp_i.lead_id=l.id AND wp_i.stage_key='installation' AND wp_i.status='completed')";
+    } else if (installationStatus === 'in_review') {
+      analyticsFilterSql += " AND (NOT EXISTS(SELECT 1 FROM lead_workflow_progress wp_i WHERE wp_i.lead_id=l.id AND wp_i.stage_key='installation' AND wp_i.status='completed')) AND (EXISTS(SELECT 1 FROM product_serials ps WHERE ps.lead_id=l.id) OR EXISTS(SELECT 1 FROM lead_installation_details lid WHERE lid.lead_id=l.id AND (COALESCE(lid.inverter_quantity, 0) > 0 OR COALESCE(lid.pv_quantity, 0) > 0)))";
+    } else if (installationStatus === 'pending') {
+      analyticsFilterSql += " AND (NOT EXISTS(SELECT 1 FROM lead_workflow_progress wp_i WHERE wp_i.lead_id=l.id AND wp_i.stage_key='installation' AND wp_i.status='completed')) AND NOT EXISTS(SELECT 1 FROM product_serials ps WHERE ps.lead_id=l.id) AND NOT EXISTS(SELECT 1 FROM lead_installation_details lid WHERE lid.lead_id=l.id AND (COALESCE(lid.inverter_quantity, 0) > 0 OR COALESCE(lid.pv_quantity, 0) > 0))";
+    }
+  }
+
+  if (paymentStatus) {
+    analyticsFilterSql += " AND l.approval_status = 'approved' AND l.lifecycle_status = 'open' AND l.conversion_status IN ('lead','conversion_pending','reverted')";
+    if (paymentStatus === 'full') {
+      analyticsFilterSql += " AND (EXISTS(SELECT 1 FROM lead_workflow_progress wp_pay WHERE wp_pay.lead_id=l.id AND wp_pay.stage_key='payment' AND wp_pay.status='completed') AND (SELECT COALESCE(SUM(amount), 0) FROM lead_payments lp WHERE lp.lead_id=l.id) > 0)";
+    } else if (paymentStatus === 'partial') {
+      analyticsFilterSql += " AND ((NOT EXISTS(SELECT 1 FROM lead_workflow_progress wp_pay WHERE wp_pay.lead_id=l.id AND wp_pay.stage_key='payment' AND wp_pay.status='completed')) AND (SELECT COALESCE(SUM(amount), 0) FROM lead_payments lp WHERE lp.lead_id=l.id) > 0)";
+    } else if (paymentStatus === 'none' || paymentStatus === 'unpaid') {
+      analyticsFilterSql += ' AND NOT EXISTS(SELECT 1 FROM lead_payments lp WHERE lp.lead_id=l.id AND lp.amount > 0)';
+    }
+  }
+
+  if (subsidyType) {
+    analyticsFilterSql += " AND l.approval_status = 'approved' AND l.lifecycle_status = 'open' AND l.conversion_status IN ('lead','conversion_pending','reverted')";
+    if (subsidyType === 'total_disbursed' || subsidyType === 'disbursed') {
+      analyticsFilterSql += ' AND (COALESCE(l.pm_subsidy_approval_date, l.subsidy_approval_date) IS NOT NULL OR l.cm_subsidy_approval_date IS NOT NULL)';
+    } else if (subsidyType === 'total_eligible' || subsidyType === 'eligible') {
+      analyticsFilterSql += ' AND EXISTS(SELECT 1 FROM lead_qualified_profiles lqp WHERE lqp.lead_id=l.id AND ((lqp.pm_subsidy_eligible = 1 AND COALESCE(l.pm_subsidy_approval_date, l.subsidy_approval_date) IS NULL) OR (lqp.cm_subsidy_eligible = 1 AND l.cm_subsidy_approval_date IS NULL)))';
+    } else if (subsidyType === 'total_not_eligible' || subsidyType === 'rejected') {
+      analyticsFilterSql += ' AND EXISTS(SELECT 1 FROM lead_qualified_profiles lqp WHERE lqp.lead_id=l.id AND ((lqp.pm_subsidy_eligible = 0 AND COALESCE(l.pm_subsidy_approval_date, l.subsidy_approval_date) IS NULL) OR (lqp.cm_subsidy_eligible = 0 AND l.cm_subsidy_approval_date IS NULL)))';
+    } else if (subsidyType === 'total_not_applied' || subsidyType === 'not_applied') {
+      analyticsFilterSql += ' AND (((NOT EXISTS(SELECT 1 FROM lead_qualified_profiles lqp WHERE lqp.lead_id=l.id)) OR (EXISTS(SELECT 1 FROM lead_qualified_profiles lqp WHERE lqp.lead_id=l.id AND (lqp.pm_subsidy_eligible IS NULL OR lqp.cm_subsidy_eligible IS NULL)))) AND COALESCE(l.pm_subsidy_approval_date, l.subsidy_approval_date) IS NULL)';
     }
   }
 
   const baseWhere = `l.deleted_at IS NULL AND ${access.sql}${search ? ' AND (l.name LIKE ? OR l.phone LIKE ? OR l.consumer_no LIKE ?)' : ''}${extraSql}`;
   const baseParams = [...access.values, ...(search ? Array(3).fill(`%${search}%`) : []), ...extraParams];
 
-  const fullWhere = `${baseWhere}${clientStatusFilter ? " AND COALESCE(UPPER(l.client_status), 'ACTIVE') = ?" : ''}${statusSql}`;
-  const fullParams = [...baseParams, ...(clientStatusFilter ? [clientStatusFilter] : [])];
+  const fullWhere = `${baseWhere}${clientStatusFilter ? " AND COALESCE(UPPER(l.client_status), 'ACTIVE') = ?" : ''}${statusSql}${analyticsFilterSql}`;
+  const fullParams = [...baseParams, ...(clientStatusFilter ? [clientStatusFilter] : []), ...analyticsFilterParams];
 
   const selectCols = isPaginated
     ? `l.id, l.name, l.phone, l.email, l.address, l.consumer_no, l.application_number, l.support_capacity, l.sanctioned_load, l.applied_capacity, l.client_status, l.approval_status, l.lifecycle_status, l.conversion_status, l.is_client, l.loss_reason, l.created_at, l.lead_owner_id, l.client_id, l.installer_id, l.banker_id, l.supervisor_id, l.state_id, l.district_id, l.city_id, l.discom_id, l.sub_district, l.zip_code, l.feeder_name, l.new_meter_no, l.latitude, l.longitude, s.name state, d.name district, c.name city, dc.name discom, o.legacy_unique_id owner_unique_id, q.approved_capacity`
@@ -871,8 +953,8 @@ async function leadList(req,res) {
            COALESCE(SUM(CASE WHEN UPPER(l.client_status) = 'DECEASED' THEN 1 ELSE 0 END), 0) AS deceased_client_count,
            COALESCE(SUM(CASE WHEN l.conversion_status = 'client' THEN 1 ELSE 0 END), 0) AS completed_count,
            COALESCE(SUM(CASE WHEN (l.lifecycle_status = 'closed' OR (l.loss_reason IS NOT NULL AND TRIM(l.loss_reason) <> '')) AND l.conversion_status <> 'client' THEN 1 ELSE 0 END), 0) AS rejected_count,
-           COALESCE(SUM(CASE WHEN l.approval_status = 'pending' AND l.lifecycle_status = 'open' AND (l.loss_reason IS NULL OR TRIM(l.loss_reason) = '') AND l.conversion_status <> 'client' AND NOT EXISTS (SELECT 1 FROM lead_workflow_progress wp_ip WHERE wp_ip.lead_id = l.id AND wp_ip.status = 'in_progress') THEN 1 ELSE 0 END), 0) AS pending_count,
-           COALESCE(SUM(CASE WHEN l.lifecycle_status = 'open' AND (l.loss_reason IS NULL OR TRIM(l.loss_reason) = '') AND l.conversion_status <> 'client' AND (l.approval_status = 'approved' OR (l.approval_status = 'pending' AND EXISTS (SELECT 1 FROM lead_workflow_progress wp_ip WHERE wp_ip.lead_id = l.id AND wp_ip.status = 'in_progress'))) THEN 1 ELSE 0 END), 0) AS in_progress_count
+           COALESCE(SUM(CASE WHEN l.approval_status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_count,
+           COALESCE(SUM(CASE WHEN l.approval_status = 'approved' AND l.lifecycle_status = 'open' AND l.conversion_status IN ('lead','conversion_pending','reverted') THEN 1 ELSE 0 END), 0) AS in_progress_count
          FROM leads l WHERE ${baseWhere}`,
         baseParams
       )
@@ -895,8 +977,11 @@ async function leadList(req,res) {
   const statusCounts = sc ? {
     all: Number(sc.all_count || 0),
     pending: Number(sc.pending_count || 0),
+    active: Number(sc.in_progress_count || 0),
     in_progress: Number(sc.in_progress_count || 0),
+    converted: Number(sc.completed_count || 0),
     completed: Number(sc.completed_count || 0),
+    lost: Number(sc.rejected_count || 0),
     rejected: Number(sc.rejected_count || 0),
     active_client: Number(sc.active_client_count || 0),
     deceased_client: Number(sc.deceased_client_count || 0),

@@ -14,8 +14,9 @@ const { mobileFileUrl: absoluteUploadUrl, serveMobileFile } = require('../servic
 const { withGeoStamp } = require('../services/geoStamp');
 const { servedStates, servedDistricts, servedCities } = require('../services/servedGeography');
 const audit = require('../services/audit');
-const { visibleUserIds } = require('../services/visibility');
+const { visibleUserIds, hasGlobalUserScope } = require('../services/visibility');
 const { WORKFLOW_STAGES } = require('../services/workflowStages');
+const { computeLeadDashboardAnalytics } = require('../services/leadDashboardAnalytics');
 const compat = require('../services/mobileCompatibility');
 
 const router = express.Router();
@@ -783,17 +784,54 @@ router.all('/dashboard-counts', authenticate, asyncHandler(async (req, res) => {
   const isBanker = rawRoleCode === 'BANKER';
   const isClient = rawRoleCode === 'CLIENT';
   const isAdmin = rawRoleCode === 'ADMIN';
+  const hasGlobalScope = await hasGlobalUserScope(req.user);
 
-  const [ticketStats] = await pool.query(
-    `SELECT COUNT(*) AS total_tickets,
-            SUM(CASE WHEN status = 1 OR status = '1' OR status = 'open' THEN 1 ELSE 0 END) AS open_tickets
-     FROM tickets WHERE client_id = ? OR assigned_to = ? OR updated_by = ?`,
-    [userId, userId, userId]
-  );
-  const ticketsCount = Number(ticketStats[0]?.total_tickets || 0);
-  const openTicketsCount = Number(ticketStats[0]?.open_tickets || 0);
+  // Ticket summary matching /api/tickets/dashboard-summary visibility for the user's scope
+  let ticketWhere = 't.deleted_at IS NULL';
+  let ticketParams = [];
+  if (!hasGlobalScope) {
+    if (isClient) {
+      ticketWhere += ' AND (t.client_id = ? OR t.client_id IN (SELECT id FROM leads WHERE (client_id = ? OR (phone = ? AND phone IS NOT NULL AND phone != \'\')) AND deleted_at IS NULL))';
+      ticketParams = [userId, userId, req.user.phone || ''];
+    } else {
+      ticketWhere += ' AND (t.assigned_to = ? OR t.assigned_by = ?)';
+      ticketParams = [userId, userId];
+    }
+  }
 
-  // 1. INSTALLER WORKFLOW METRICS
+  const access = await compat.scope(req.user, 'l');
+
+  const [[ticketRows], analytics] = await Promise.all([
+    pool.query(
+      `SELECT COUNT(*) AS total_tickets,
+              COALESCE(SUM(CASE WHEN LOWER(COALESCE(ts.name, '')) REGEXP 'resolved|closed|done' THEN 1 ELSE 0 END), 0) AS resolved_tickets,
+              COALESCE(SUM(CASE WHEN ts.id IS NULL OR LOWER(COALESCE(ts.name, '')) NOT REGEXP 'resolved|closed|done' THEN 1 ELSE 0 END), 0) AS open_tickets
+       FROM tickets t
+       LEFT JOIN ticket_statuses ts ON ts.id = t.status
+       WHERE ${ticketWhere}`,
+      ticketParams
+    ),
+    computeLeadDashboardAnalytics(access),
+  ]);
+
+  const ticketsCount = Number(ticketRows[0]?.total_tickets || 0);
+  const openTicketsCount = Number(ticketRows[0]?.open_tickets || 0);
+  const resolvedTicketsCount = Number(ticketRows[0]?.resolved_tickets || 0);
+  const ticketSummary = {
+    total: ticketsCount,
+    active: openTicketsCount,
+    resolved: resolvedTicketsCount,
+    resolutionRate: ticketsCount > 0 ? Math.round((resolvedTicketsCount / ticketsCount) * 100) : 0,
+  };
+
+  const { summary, activeMetrics, stages, capacityBreakdown, unassignedCapacity } = analytics;
+  const roleScope = {
+    roleCode: rawRoleCode,
+    roleLabel: ROLE_LABELS[rawRoleCode] || rawRoleCode,
+    isGlobalScope: hasGlobalScope,
+  };
+
+  // 1. INSTALLER WORKFLOW METRICS (with full Web-Panel analytics for their own assigned leads)
   if (isInstaller) {
     const [leadStats] = await pool.query(
       `SELECT 
@@ -804,13 +842,8 @@ router.all('/dashboard-counts', authenticate, asyncHandler(async (req, res) => {
          COUNT(DISTINCT CASE WHEN wp_inst.status IN ('pending', 'new') OR wp_inst.status IS NULL OR wp_inst.status NOT IN ('completed', 'in_progress', 'rejected') THEN l.id END) AS pending_installs
        FROM leads l
        LEFT JOIN lead_workflow_progress wp_inst ON wp_inst.lead_id = l.id AND wp_inst.stage_key = 'installation'
-       WHERE l.deleted_at IS NULL AND (
-         l.installer_id = ?
-         OR l.id IN (SELECT lead_id FROM lead_installation_details WHERE installer_id = ?)
-         OR l.assigned_to_id = ?
-         OR CAST(JSON_UNQUOTE(JSON_EXTRACT(l.legacy_data, '$.installer_id')) AS UNSIGNED) = ?
-       )`,
-      [userId, userId, userId, userId]
+       WHERE l.deleted_at IS NULL AND ${access.sql}`,
+      access.values
     );
 
     const total = Number(leadStats[0]?.total_leads || 0);
@@ -820,6 +853,14 @@ router.all('/dashboard-counts', authenticate, asyncHandler(async (req, res) => {
     const pending = Number(leadStats[0]?.pending_installs || 0);
 
     const stats = {
+      ...summary,
+      summary,
+      activeMetrics,
+      stages,
+      capacityBreakdown,
+      unassignedCapacity,
+      ticketSummary,
+      roleScope,
       totalLeads: total,
       totalSites: total,
       totalApplications: total,
@@ -833,7 +874,7 @@ router.all('/dashboard-counts', authenticate, asyncHandler(async (req, res) => {
       leadInProgress: inProgress,
       leadClosure: completed,
       installed: completed,
-      active_leads: inProgress,
+      active_leads: summary.activeLeads,
       tickets: ticketsCount,
       open_tickets: openTicketsCount,
       conversionRate: total > 0 ? Math.round((completed / total) * 100) : 0,
@@ -846,7 +887,7 @@ router.all('/dashboard-counts', authenticate, asyncHandler(async (req, res) => {
     return res.json({ status: true, ...stats, data: stats });
   }
 
-  // 2. BANKER WORKFLOW METRICS
+  // 2. BANKER WORKFLOW METRICS (with full Web-Panel analytics for their own assigned leads)
   if (isBanker) {
     const [leadStats] = await pool.query(
       `SELECT 
@@ -865,12 +906,8 @@ router.all('/dashboard-counts', authenticate, asyncHandler(async (req, res) => {
        FROM leads l
        LEFT JOIN lead_workflow_progress wp_loan ON wp_loan.lead_id = l.id AND (wp_loan.stage_key = 'bank_loan_process' OR wp_loan.stage_key = 'bank_loan_processed')
        LEFT JOIN lead_workflow_progress wp_doc ON wp_doc.lead_id = l.id AND (wp_doc.stage_key = 'bank_documents' OR wp_doc.stage_key = 'application_document')
-       WHERE l.deleted_at IS NULL AND (
-         l.banker_id = ?
-         OR l.assigned_to_id = ?
-         OR CAST(JSON_UNQUOTE(JSON_EXTRACT(l.legacy_data, '$.banker_id')) AS UNSIGNED) = ?
-       )`,
-      [userId, userId, userId]
+       WHERE l.deleted_at IS NULL AND ${access.sql}`,
+      access.values
     );
 
     const total = Number(leadStats[0]?.total_leads || 0);
@@ -880,6 +917,14 @@ router.all('/dashboard-counts', authenticate, asyncHandler(async (req, res) => {
     const pending = Math.max(0, total - completed - inProgress - rejected);
 
     const stats = {
+      ...summary,
+      summary,
+      activeMetrics,
+      stages,
+      capacityBreakdown,
+      unassignedCapacity,
+      ticketSummary,
+      roleScope,
       totalLeads: total,
       totalApplications: total,
       leads: total,
@@ -894,7 +939,7 @@ router.all('/dashboard-counts', authenticate, asyncHandler(async (req, res) => {
       leadInProgress: inProgress,
       leadClosure: completed,
       installed: completed,
-      active_leads: inProgress,
+      active_leads: summary.activeLeads,
       tickets: ticketsCount,
       open_tickets: openTicketsCount,
       conversionRate: total > 0 ? Math.round((completed / total) * 100) : 0,
@@ -907,43 +952,18 @@ router.all('/dashboard-counts', authenticate, asyncHandler(async (req, res) => {
     return res.json({ status: true, ...stats, data: stats });
   }
 
-  // 3. RM / DEALER / ADMIN / OTHER ROLES
-  const access = await compat.scope(req.user, 'l');
+  // 3. CIRCLE / DIVISION / SUB DIVISION / FEEDER / EMPLOYEE / ADMIN
+  const totalLeads = summary.totalLeads;
+  const pendingApproval = summary.pendingApproval;
+  const activeLeads = summary.activeLeads;
+  const closedLeads = summary.closedLeads;
+  const wonClients = summary.wonClients;
+  const lostLeads = summary.lostLeads;
 
-  // Same KPI definitions as the web dashboard (/leads/dashboard-analytics), for the user's own scope:
-  // Circle → its leads, Division → its leads, Sub Division → its leads, Feeder → its feeder leads.
-  const [[kpi]] = await pool.query(
-    `SELECT
-       COUNT(*) AS total_leads,
-       COALESCE(SUM(CASE WHEN l.approval_status = 'pending' AND l.lifecycle_status = 'open' AND NOT EXISTS (SELECT 1 FROM lead_workflow_progress wp_ip WHERE wp_ip.lead_id = l.id AND wp_ip.status = 'in_progress') THEN 1 ELSE 0 END), 0) AS pending_approval,
-       COALESCE(SUM(CASE WHEN (l.approval_status = 'approved' AND l.lifecycle_status = 'open' AND l.conversion_status IN ('lead','conversion_pending','reverted')) OR (l.approval_status = 'pending' AND l.lifecycle_status = 'open' AND EXISTS (SELECT 1 FROM lead_workflow_progress wp_ip WHERE wp_ip.lead_id = l.id AND wp_ip.status = 'in_progress')) THEN 1 ELSE 0 END), 0) AS active_leads,
-       COALESCE(SUM(CASE WHEN l.lifecycle_status = 'closed' OR l.loss_reason IS NOT NULL THEN 1 ELSE 0 END), 0) AS closed_leads,
-       COALESCE(SUM(CASE WHEN l.conversion_status = 'client' THEN 1 ELSE 0 END), 0) AS won_clients,
-       COALESCE(SUM(CASE WHEN l.loss_reason IS NOT NULL OR (l.lifecycle_status = 'closed' AND l.conversion_status <> 'client') THEN 1 ELSE 0 END), 0) AS lost_leads
-     FROM leads l
-     WHERE l.deleted_at IS NULL AND ${access.sql}`,
-    access.values
-  );
-  const totalLeads = Number(kpi?.total_leads || 0);
-  const pendingApproval = Number(kpi?.pending_approval || 0);
-  const activeLeads = Number(kpi?.active_leads || 0);
-  const closedLeads = Number(kpi?.closed_leads || 0);
-  const wonClients = Number(kpi?.won_clients || 0);
-  const lostLeads = Number(kpi?.lost_leads || 0);
-
-  const [instStats] = await pool.query(
-    `SELECT 
-       SUM(CASE WHEN wp_inst.stage_key = 'installation' AND wp_inst.status = 'completed' THEN 1 ELSE 0 END) AS installed_leads,
-       SUM(CASE WHEN wp_inst.stage_key = 'installation' AND wp_inst.status = 'in_progress' THEN 1 ELSE 0 END) AS in_progress_installs,
-       SUM(CASE WHEN wp_inst.stage_key = 'installation' AND (wp_inst.status = 'pending' OR wp_inst.status = 'new' OR wp_inst.status IS NULL) THEN 1 ELSE 0 END) AS pending_installs
-     FROM leads l
-     LEFT JOIN lead_workflow_progress wp_inst ON wp_inst.lead_id = l.id AND wp_inst.stage_key = 'installation'
-     WHERE l.deleted_at IS NULL AND ${access.sql}`,
-    access.values
-  );
-  const installedLeads = Number(instStats[0]?.installed_leads || 0);
-  const inProgressInstalls = Number(instStats[0]?.in_progress_installs || 0);
-  const pendingInstalls = Number(instStats[0]?.pending_installs || 0);
+  const installationStage = stages.find((s) => s.key === 'installation');
+  const installedLeads = activeMetrics.installationDoneLeads;
+  const inProgressInstalls = Number(installationStage?.in_progress || 0);
+  const pendingInstalls = activeMetrics.installationPendingLeads;
 
   let scopedUserIds = [];
   if (!isClient && !isAdmin) {
@@ -981,13 +1001,20 @@ router.all('/dashboard-counts', authenticate, asyncHandler(async (req, res) => {
 
   const stats = {
     totalLeads,
-    // web-identical KPIs
+    // web-identical KPIs & full dashboard payload
+    summary,
+    activeMetrics,
+    stages,
+    capacityBreakdown,
+    unassignedCapacity,
+    ticketSummary,
+    roleScope,
     pendingApproval,
     activeLeads,
     closedLeads,
     wonClients,
     lostLeads,
-    // legacy keys used by older app builds (now with the same meaning as the web)
+    // legacy keys used by older app builds
     leadPending: pendingApproval,
     leadInProgress: activeLeads,
     leadClosure: wonClients,
@@ -995,15 +1022,15 @@ router.all('/dashboard-counts', authenticate, asyncHandler(async (req, res) => {
     leadRejected: lostLeads,
     leadsGrowth: '+0%',
     pendingGrowth: '+0%',
-    conversionRate: totalLeads > 0 ? Math.round((wonClients / totalLeads) * 100) : 0,
+    conversionRate: summary.conversionRate,
     totalClients,
     totalInstaller: Number(userCounts[0]?.total_installers || 0),
     totalInstallers: Number(userCounts[0]?.total_installers || 0),
     totalBanker: Number(userCounts[0]?.total_bankers || 0),
     totalBankers: Number(userCounts[0]?.total_bankers || 0),
     initialInstalls: pendingInstalls,
-    pendingInstalls: pendingInstalls,
-    inProgressInstalls: inProgressInstalls,
+    pendingInstalls,
+    inProgressInstalls,
     completedInstalls: installedLeads,
     queuedInstalls: 0,
     totalApplications: totalLeads,
