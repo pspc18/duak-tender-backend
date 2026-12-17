@@ -43,6 +43,7 @@ const TIME_ZONE = process.env.GEO_STAMP_TIME_ZONE || 'Asia/Kolkata';
 const MAP_ZOOM = 16;
 const IMAGE_RE = /\.(jpe?g|png|webp)$/i;
 const PREFIX_RE = /^geo-([a-z0-9]{4,40})__/i;
+const MAX_UPLOAD_IMAGE_BYTES = 2 * 1024 * 1024;
 
 // ---------------------------------------------------------------- helpers
 const xml = (s) => String(s ?? '').replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
@@ -225,7 +226,7 @@ async function stampImage(filePath, geo, address) {
   if ([5, 6, 7, 8].includes(meta.orientation)) [width, height] = [height, width];
   if (!width || !height || width < 200 || height < 200) return false;
 
-  const maxSide = 2560;
+  const maxSide = 1600;
   const scaleDown = Math.min(1, maxSide / Math.max(width, height));
   const W = Math.round(width * scaleDown);
   const H = Math.round(height * scaleDown);
@@ -289,13 +290,56 @@ async function stampImage(filePath, geo, address) {
   const resized = await pipeline
     .extend({ bottom: footerH, background: { r: 15, g: 23, b: 42, alpha: 1 } })
     .toBuffer();
-  let out = s(resized).composite(overlays);
-  if (ext === '.png') out = out.png();
-  else if (ext === '.webp') out = out.webp({ quality: 88 });
-  else out = out.jpeg({ quality: 88, mozjpeg: false });
-  const buffer = await out.toBuffer();
+  const buffer = await fitBufferUnderLimit(s, resized, ext, MAX_UPLOAD_IMAGE_BYTES, overlays);
+  if (!buffer) return false;
   fs.writeFileSync(filePath, buffer);
   return buffer.length;
+}
+
+async function encodeMatchedFormat(pipeline, ext, quality) {
+  if (ext === '.png') {
+    return pipeline.png({ compressionLevel: 9, palette: true, quality }).toBuffer();
+  }
+  if (ext === '.webp') {
+    return pipeline.webp({ quality }).toBuffer();
+  }
+  return pipeline.jpeg({ quality, mozjpeg: false }).toBuffer();
+}
+
+async function fitBufferUnderLimit(s, baseInput, ext, maxBytes = MAX_UPLOAD_IMAGE_BYTES, compositeOverlays = null) {
+  const meta = await s(baseInput).metadata();
+  const baseSide = Math.max(meta.width || 0, meta.height || 0) || 1600;
+  let lastBuf = null;
+  for (const side of [1600, 1200, 900, 700, 540]) {
+    for (const q of [82, 68, 54]) {
+      let pipeline = s(baseInput);
+      if (compositeOverlays) pipeline = pipeline.composite(compositeOverlays);
+      if (baseSide > side && !(compositeOverlays && side === 1600)) {
+        const composed = compositeOverlays ? await pipeline.toBuffer() : baseInput;
+        pipeline = s(composed).resize({ width: side, height: side, fit: 'inside', withoutEnlargement: true });
+      }
+      const buf = await encodeMatchedFormat(pipeline, ext, q);
+      lastBuf = buf;
+      if (buf.length <= maxBytes) return buf;
+    }
+  }
+  return lastBuf;
+}
+
+async function ensureImageUnderLimit(filePath, maxBytes = MAX_UPLOAD_IMAGE_BYTES) {
+  if (!filePath || !IMAGE_RE.test(filePath) || !fs.existsSync(filePath)) return null;
+  const stat = fs.statSync(filePath);
+  if (stat.size <= maxBytes) return stat.size;
+  const s = getSharp();
+  if (!s) return stat.size;
+  const input = await s(fs.readFileSync(filePath), { failOn: 'none' }).rotate().toBuffer();
+  const ext = path.extname(filePath).toLowerCase();
+  const buf = await fitBufferUnderLimit(s, input, ext, maxBytes, null);
+  if (buf && buf.length < stat.size) {
+    fs.writeFileSync(filePath, buf);
+    return buf.length;
+  }
+  return stat.size;
 }
 
 // ---------------------------------------------------------------- DB metadata
@@ -376,6 +420,14 @@ async function processRequest(req) {
       if (match) {
         file.originalname = file.originalname.slice(match[0].length) || 'photo.jpg';
       }
+      if (file.path && IMAGE_RE.test(file.path)) {
+        try {
+          const updatedSize = await ensureImageUnderLimit(file.path);
+          if (updatedSize) file.size = updatedSize;
+        } catch (err) {
+          console.warn('[geoStamp] Circle size reduction skipped:', err.message);
+        }
+      }
     }
     return;
   }
@@ -390,7 +442,18 @@ async function processRequest(req) {
     } else {
       // photo already stamped on the phone: location sent as metadata by file name
       entry = stamps[String(file.originalname || '')];
-      if (!entry) continue;
+      if (!entry) {
+        if (file.path && IMAGE_RE.test(file.path)) {
+          jobs.push(
+            ensureImageUnderLimit(file.path)
+              .then((sz) => {
+                if (sz) file.size = sz;
+              })
+              .catch(() => {})
+          );
+        }
+        continue;
+      }
     }
     const geo = cleanGeo(entry);
     if (!geo || !file.path) continue;
@@ -409,6 +472,11 @@ async function processRequest(req) {
         } catch (err) {
           console.warn('[geoStamp] stamping failed, original kept:', err.message);
         }
+      } else if (isImage && file.path) {
+        try {
+          const sz = await ensureImageUnderLimit(file.path);
+          if (sz) file.size = sz;
+        } catch (_) {}
       }
       file.geo = { latitude: geo.latitude, longitude: geo.longitude, address: address?.full || null, captured_at: geo.capturedAt.toISOString(), stamped };
       await saveMetadata(req, file, geo, address, stamped);
