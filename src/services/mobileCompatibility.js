@@ -758,34 +758,80 @@ async function leadList(req,res) {
   const isGlobalScope = await hasGlobalUserScope(req.user);
   const actorRoleCode = String(req.user.role_code || req.user.role?.code || '').toUpperCase();
 
-  // Build downline hierarchy users list only when needed (page 1 / initial load)
+  // Build hierarchy users (upline locked chain + user + downline) matching Web Panel /leads/filter-options
   let hierarchyUsers = [];
+  const lockedHierarchy = { circleId: '', divisionId: '', subDivisionId: '', supervisorId: '' };
   if (!skipHierarchy && !['CLIENT', 'INSTALLER', 'BANKER'].includes(actorRoleCode)) {
+    const chainUsers = [];
+    const seenChainIds = new Set();
+    let cursorId = req.user.id;
+    for (let hop = 0; hop < 10 && cursorId; hop += 1) {
+      const cid = Number(cursorId);
+      if (!cid || seenChainIds.has(cid)) break;
+      seenChainIds.add(cid);
+      const [[uRow]] = await pool.query(
+        `SELECT u.id, u.parent_id, u.name, u.phone, r.code AS role_code, r.name AS role_name, r.rank AS role_rank
+         FROM users u
+         JOIN roles r ON r.id = u.role_id
+         WHERE u.id = ? AND u.deleted_at IS NULL
+         LIMIT 1`,
+        [cid]
+      );
+      if (!uRow) break;
+      chainUsers.push(uRow);
+      cursorId = uRow.parent_id;
+    }
+
+    for (const cu of chainUsers) {
+      const cCode = String(cu.role_code || '').toUpperCase();
+      if ((cCode === 'DISTRICT_DISTRIBUTOR' || cCode === 'STATE_DISTRIBUTOR') && !lockedHierarchy.circleId) {
+        lockedHierarchy.circleId = String(cu.id);
+      } else if (cCode === 'DEALER' && !lockedHierarchy.divisionId) {
+        lockedHierarchy.divisionId = String(cu.id);
+      } else if (cCode === 'RM' && !lockedHierarchy.subDivisionId) {
+        lockedHierarchy.subDivisionId = String(cu.id);
+      } else if (cCode === 'SUPERVISOR' && !lockedHierarchy.supervisorId) {
+        lockedHierarchy.supervisorId = String(cu.id);
+      }
+    }
+
+    let downlineRows = [];
     if (isGlobalScope) {
       const [hRows] = await pool.query(
         `SELECT u.id, u.parent_id, u.name, u.phone, r.code AS role_code, r.name AS role_name, r.rank AS role_rank
          FROM users u
          JOIN roles r ON r.id = u.role_id
-         WHERE u.deleted_at IS NULL AND u.status = 'active' AND r.code NOT IN ('CLIENT', 'ADMIN') AND u.id <> ?
-         ORDER BY r.rank ASC, u.name ASC`,
-        [req.user.id]
+         WHERE u.deleted_at IS NULL AND u.status = 'active' AND r.code NOT IN ('CLIENT', 'ADMIN', 'INSTALLER', 'BANKER')
+         ORDER BY r.rank ASC, u.name ASC`
       );
-      hierarchyUsers = hRows;
+      downlineRows = hRows;
     } else {
       const downlineIds = await descendantIds(req.user.id, pool);
-      const childIds = downlineIds.filter((id) => Number(id) !== Number(req.user.id));
-      if (childIds.length) {
+      if (downlineIds.length) {
         const [hRows] = await pool.query(
           `SELECT u.id, u.parent_id, u.name, u.phone, r.code AS role_code, r.name AS role_name, r.rank AS role_rank
            FROM users u
            JOIN roles r ON r.id = u.role_id
-           WHERE u.deleted_at IS NULL AND u.status = 'active' AND r.code NOT IN ('CLIENT', 'ADMIN') AND u.id IN (?)
+           WHERE u.deleted_at IS NULL AND u.status = 'active' AND r.code NOT IN ('CLIENT', 'ADMIN', 'INSTALLER', 'BANKER') AND u.id IN (?)
            ORDER BY r.rank ASC, u.name ASC`,
-          [childIds]
+          [downlineIds]
         );
-        hierarchyUsers = hRows;
+        downlineRows = hRows;
       }
     }
+
+    const hierarchyMap = new Map();
+    for (const u of [...downlineRows, ...chainUsers]) {
+      if (u && u.id != null && !hierarchyMap.has(Number(u.id))) {
+        const rc = String(u.role_code || '').toUpperCase();
+        if (!['CLIENT', 'ADMIN', 'INSTALLER', 'BANKER'].includes(rc)) {
+          hierarchyMap.set(Number(u.id), u);
+        }
+      }
+    }
+    hierarchyUsers = [...hierarchyMap.values()].sort(
+      (a, b) => (Number(a.role_rank || 0) - Number(b.role_rank || 0)) || String(a.name || '').localeCompare(String(b.name || ''))
+    );
   }
 
   let extraSql = '';
@@ -996,11 +1042,11 @@ async function leadList(req,res) {
       has_more: offset + data.length < filteredTotal,
       data,
       ...(statusCounts ? { status_counts: statusCounts } : {}),
-      ...(!skipHierarchy ? { hierarchy_users: hierarchyUsers } : {}),
+      ...(!skipHierarchy ? { hierarchy_users: hierarchyUsers, locked_hierarchy: lockedHierarchy } : {}),
     });
   }
 
-  res.json({ status: true, total: data.length, data, leads: data, hierarchy_users: hierarchyUsers });
+  res.json({ status: true, total: data.length, data, leads: data, hierarchy_users: hierarchyUsers, locked_hierarchy: lockedHierarchy });
 }
 
 async function directClients(req, res) {
