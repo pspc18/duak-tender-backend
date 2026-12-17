@@ -357,12 +357,28 @@ async function saveMetadata(req, file, geo, address, stamped) {
   }
 }
 
+function isCircleUser(user) {
+  const code = String(user?.role_code || user?.role?.code || '').trim().toUpperCase();
+  return code === 'STATE_DISTRIBUTOR' || code === 'DISTRICT_DISTRIBUTOR';
+}
+
 // ---------------------------------------------------------------- middleware
 async function processRequest(req) {
   const files = allFiles(req);
   if (!files.length) return;
   const stamps = parseStamps(req.body?.geo_stamps);
   if (req.body && 'geo_stamps' in req.body) delete req.body.geo_stamps;
+
+  // Circle logins save uploaded files directly without any GPS location stamping
+  if (isCircleUser(req.user)) {
+    for (const file of files) {
+      const match = PREFIX_RE.exec(String(file.originalname || ''));
+      if (match) {
+        file.originalname = file.originalname.slice(match[0].length) || 'photo.jpg';
+      }
+    }
+    return;
+  }
 
   const jobs = [];
   for (const file of files) {
