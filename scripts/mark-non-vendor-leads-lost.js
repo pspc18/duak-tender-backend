@@ -7,12 +7,14 @@ function parseArgs(argv) {
     csv: 'd:\\Vendor_My_Applications_List_20261224_171631.csv',
     reason: 'Not present in Vendor My Applications List (2026-12-24)',
     apply: false,
+    allowZeroMatches: false,
     batchSize: 500,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--apply') args.apply = true;
     else if (arg === '--dry-run') args.apply = false;
+    else if (arg === '--allow-zero-matches') args.allowZeroMatches = true;
     else if (arg === '--csv' && argv[i + 1]) {
       args.csv = argv[i + 1];
       i += 1;
@@ -75,6 +77,13 @@ const normalizeAppNo = (val) =>
 
 const stripNpPrefix = (val) => val.replace(/^NP[-/]?/i, '');
 
+const normalizeConsumerNo = (val) =>
+  String(val || '')
+    .trim()
+    .replace(/^'+/, '')
+    .trim()
+    .toUpperCase();
+
 const chunkArray = (arr, size) => {
   const out = [];
   for (let i = 0; i < arr.length; i += size) {
@@ -110,19 +119,32 @@ async function main() {
   }
 
   const headers = rows[0].map((h) => h.trim());
+  const regIdx = headers.findIndex((h) => h.toLowerCase() === 'consumer registration number');
   const appIdx = headers.findIndex((h) => h.toLowerCase() === 'application number');
+  const consIdx = headers.findIndex((h) => h.toLowerCase() === 'consumer number');
   if (appIdx === -1) {
     throw new Error('CSV column "Application Number" not found');
   }
 
   const csvExactSet = new Set();
   const csvStrippedSet = new Set();
+  const csvRegSet = new Set();
+  const csvConsumerSet = new Set();
   for (const r of rows.slice(1)) {
     const norm = normalizeAppNo(r[appIdx]);
-    if (!norm) continue;
-    csvExactSet.add(norm);
-    const stripped = stripNpPrefix(norm);
-    if (stripped.length >= 6) csvStrippedSet.add(stripped);
+    if (norm) {
+      csvExactSet.add(norm);
+      const stripped = stripNpPrefix(norm);
+      if (stripped.length >= 6) csvStrippedSet.add(stripped);
+    }
+    if (regIdx !== -1) {
+      const reg = normalizeAppNo(r[regIdx]);
+      if (reg) csvRegSet.add(reg);
+    }
+    if (consIdx !== -1) {
+      const cons = normalizeConsumerNo(r[consIdx]);
+      if (cons) csvConsumerSet.add(cons);
+    }
   }
 
   const [leads] = await pool.query(
@@ -135,10 +157,13 @@ async function main() {
 
   const isMatchedInVendor = (lead) => {
     const norm = normalizeAppNo(lead.application_number);
-    if (!norm) return false;
-    if (csvExactSet.has(norm)) return true;
-    const stripped = stripNpPrefix(norm);
-    return stripped.length >= 6 && csvStrippedSet.has(stripped);
+    if (norm) {
+      if (csvExactSet.has(norm) || csvRegSet.has(norm)) return true;
+      const stripped = stripNpPrefix(norm);
+      if (stripped.length >= 6 && csvStrippedSet.has(stripped)) return true;
+    }
+    const cons = normalizeConsumerNo(lead.consumer_no);
+    return Boolean(cons && csvConsumerSet.has(cons));
   };
 
   const matched = [];
@@ -184,6 +209,10 @@ async function main() {
   if (!opts.apply || targets.length === 0) {
     await pool.end();
     return;
+  }
+
+  if (matched.length === 0 && !opts.allowZeroMatches) {
+    throw new Error('Safety stop: 0 leads matched the CSV. Re-run with --allow-zero-matches if intentional.');
   }
 
   // Save pre-update JSON backup before modifying any rows
@@ -239,17 +268,20 @@ async function main() {
         );
       }
 
-      const followupValues = batch.map((l) => [
-        l.id,
-        'status_change',
-        'Lead Marked as Lost',
-        opts.reason,
-        actorId,
-      ]);
-      await conn.query(
-        'INSERT INTO lead_followups (lead_id, type, title, notes, created_by) VALUES ?',
-        [followupValues]
-      );
+      const newlyClosedBatch = batch.filter((l) => l.lifecycle_status !== 'closed');
+      if (newlyClosedBatch.length > 0) {
+        const followupValues = newlyClosedBatch.map((l) => [
+          l.id,
+          'status_change',
+          'Lead Marked as Lost',
+          opts.reason,
+          actorId,
+        ]);
+        await conn.query(
+          'INSERT INTO lead_followups (lead_id, type, title, notes, created_by) VALUES ?',
+          [followupValues]
+        );
+      }
 
       const auditValues = batch.map((l) => [
         actorId,
